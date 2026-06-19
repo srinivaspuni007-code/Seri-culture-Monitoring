@@ -1,0 +1,1323 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ರೇಷ್ಮೆ ಮೇಲ್ವಿಚಾರಣೆ · Sericulture Monitor</title>
+
+  <!-- Firebase v9 compat -->
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+  <!-- TensorFlow.js + COCO-SSD -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.10.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+
+  <style>
+    /* ── Design tokens ────────────────────────────────────────────
+   Palette drawn from a Karnataka silk farm:
+   Raw silk cream, mulberry bark, leaf green, terracotta alert,
+   golden cocoon accent.
+   Type: Fraunces (organic display) + Inter (data/body)
+   ─────────────────────────────────────────────────────────── */
+    @import url('https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,400;0,700;1,400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap');
+
+    :root {
+      --cream: #F7F3E8;
+      --cream-dark: #EDE9D8;
+      --ink: #2D2A26;
+      --ink-muted: #6B655A;
+      --bark: #8B6F47;
+      --leaf: #4A6B4D;
+      --leaf-light: #D4E8D5;
+      --terracotta: #C2542D;
+      --terra-light: #F9E0D7;
+      --gold: #D4A857;
+      --gold-light: #FBF0D6;
+      --white: #FFFFFF;
+      --shadow: 0 2px 12px rgba(45, 42, 38, .10);
+      --radius: 10px;
+      --font-display: 'Fraunces', serif;
+      --font-body: 'Inter', sans-serif;
+      --font-mono: 'JetBrains Mono', monospace;
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background: var(--cream);
+      color: var(--ink);
+      font-family: var(--font-body);
+      font-size: 15px;
+      line-height: 1.6;
+      min-height: 100vh;
+    }
+
+    /* ── Header ────────────────────────────────────────────────── */
+    header {
+      background: var(--ink);
+      color: var(--cream);
+      padding: 18px 32px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      border-bottom: 3px solid var(--gold);
+    }
+
+    .header-icon {
+      font-size: 28px;
+      line-height: 1;
+    }
+
+    .header-title {
+      font-family: var(--font-display);
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.3px;
+    }
+
+    .header-subtitle {
+      font-size: 12px;
+      color: var(--gold);
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      margin-top: 1px;
+    }
+
+    .header-conn {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-family: var(--font-mono);
+    }
+
+    .conn-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #666;
+      transition: background .4s;
+    }
+
+    .conn-dot.connected {
+      background: #6FCF97;
+      box-shadow: 0 0 6px #6FCF9780;
+    }
+
+    .conn-dot.disconnected {
+      background: var(--terracotta);
+    }
+
+    /* ── Layout ────────────────────────────────────────────────── */
+    .layout {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 28px 24px 48px;
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 24px;
+    }
+
+    /* ── Status strip ───────────────────────────────────────────── */
+    .status-strip {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+
+    .gauge-card {
+      background: var(--white);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      box-shadow: var(--shadow);
+      border-left: 4px solid var(--bark);
+      position: relative;
+      transition: border-color .4s, background .4s;
+      overflow: hidden;
+    }
+
+    .gauge-card.alert {
+      border-color: var(--terracotta);
+      background: var(--terra-light);
+    }
+
+    .gauge-card.optimal {
+      border-color: var(--leaf);
+      background: var(--leaf-light);
+    }
+
+    /* Silk-thread status line — the signature element */
+    .gauge-card::after {
+      content: '';
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      height: 3px;
+      background: var(--bark);
+      transform-origin: left;
+      transform: scaleX(0);
+      transition: transform .6s ease, background .4s;
+    }
+
+    .gauge-card.optimal::after {
+      background: var(--leaf);
+      transform: scaleX(1);
+    }
+
+    .gauge-card.alert::after {
+      background: var(--terracotta);
+      transform: scaleX(1);
+    }
+
+    .gauge-label {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 1.2px;
+      color: var(--ink-muted);
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+
+    .gauge-value {
+      font-family: var(--font-mono);
+      font-size: 38px;
+      font-weight: 500;
+      line-height: 1.1;
+      color: var(--ink);
+      letter-spacing: -1px;
+    }
+
+    .gauge-unit {
+      font-size: 14px;
+      font-weight: 400;
+      margin-left: 2px;
+      color: var(--ink-muted);
+    }
+
+    .gauge-status {
+      font-size: 12px;
+      margin-top: 6px;
+      color: var(--ink-muted);
+    }
+
+    .gauge-card.optimal .gauge-status {
+      color: var(--leaf);
+      font-weight: 600;
+    }
+
+    .gauge-card.alert .gauge-status {
+      color: var(--terracotta);
+      font-weight: 600;
+    }
+
+    /* ── Relay state bar ────────────────────────────────────────── */
+    .relay-bar {
+      background: var(--white);
+      border-radius: var(--radius);
+      padding: 16px 22px;
+      box-shadow: var(--shadow);
+      display: flex;
+      align-items: center;
+      gap: 24px;
+      flex-wrap: wrap;
+    }
+
+    .relay-label {
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      color: var(--ink-muted);
+      font-weight: 600;
+      margin-right: 4px;
+    }
+
+    .relay-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .relay-pill {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 14px;
+      border-radius: 20px;
+      font-size: 13px;
+      font-weight: 600;
+      font-family: var(--font-mono);
+      background: var(--cream-dark);
+      color: var(--ink-muted);
+      transition: background .3s, color .3s;
+    }
+
+    .relay-pill.on {
+      background: var(--gold-light);
+      color: var(--ink);
+      box-shadow: 0 0 0 1px var(--gold);
+    }
+
+    .relay-pill .relay-icon {
+      font-size: 15px;
+    }
+
+    .relay-ts {
+      margin-left: auto;
+      font-size: 12px;
+      font-family: var(--font-mono);
+      color: var(--ink-muted);
+    }
+
+    /* ── Main grid: camera + detection ─────────────────────────── */
+    .main-grid {
+      display: grid;
+      grid-template-columns: 1fr 340px;
+      gap: 20px;
+      align-items: start;
+    }
+
+    /* ── Camera panel ───────────────────────────────────────────── */
+    .camera-panel {
+      background: var(--ink);
+      border-radius: var(--radius);
+      overflow: hidden;
+      box-shadow: var(--shadow);
+    }
+
+    .camera-header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 13px 18px;
+      border-bottom: 1px solid rgba(255, 255, 255, .08);
+    }
+
+    .camera-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--cream);
+      font-family: var(--font-mono);
+    }
+
+    .rec-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--terracotta);
+      animation: blink 1.2s infinite;
+    }
+
+    @keyframes blink {
+
+      0%,
+      100% {
+        opacity: 1
+      }
+
+      50% {
+        opacity: .3
+      }
+    }
+
+    .camera-body {
+      position: relative;
+      background: #111;
+      aspect-ratio: 4/3;
+      cursor: pointer;
+    }
+
+    .stream-overlay-badge {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      background: rgba(45, 42, 38, 0.85);
+      backdrop-filter: blur(4px);
+      color: var(--cream);
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-family: var(--font-mono);
+      font-weight: 500;
+      letter-spacing: 0.5px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      opacity: 0;
+      transition: opacity 0.2s ease, background 0.2s ease, transform 0.2s ease;
+      pointer-events: none;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      z-index: 10;
+    }
+
+    .camera-body:hover .stream-overlay-badge {
+      opacity: 1;
+      transform: translateY(2px);
+    }
+
+    #videoEl {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    #detectionCanvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    .stream-placeholder {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: var(--ink-muted);
+      font-family: var(--font-mono);
+      font-size: 13px;
+      gap: 10px;
+    }
+
+    .stream-placeholder svg {
+      opacity: .3;
+    }
+
+    .camera-footer {
+      padding: 10px 18px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    #streamUrlInput {
+      flex: 1;
+      background: rgba(255, 255, 255, .07);
+      border: 1px solid rgba(255, 255, 255, .12);
+      border-radius: 6px;
+      padding: 7px 12px;
+      color: var(--cream);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      outline: none;
+    }
+
+    #streamUrlInput::placeholder {
+      color: rgba(255, 255, 255, .3);
+    }
+
+    #streamUrlInput:focus {
+      border-color: var(--gold);
+    }
+
+    #connectStreamBtn {
+      padding: 7px 16px;
+      background: var(--gold);
+      color: var(--ink);
+      border: none;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      font-family: var(--font-body);
+    }
+
+    #connectStreamBtn:hover {
+      background: #c49445;
+    }
+
+    /* ── Detection panel ────────────────────────────────────────── */
+    .detection-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .detection-card {
+      background: var(--white);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+
+    .detection-card-header {
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--cream-dark);
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      color: var(--ink-muted);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .detection-card-body {
+      padding: 16px;
+    }
+
+    .model-status {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-family: var(--font-mono);
+    }
+
+    .model-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--gold);
+    }
+
+    .model-dot.ready {
+      background: var(--leaf);
+    }
+
+    .model-dot.loading {
+      background: var(--gold);
+      animation: blink 1s infinite;
+    }
+
+    .model-dot.error {
+      background: var(--terracotta);
+    }
+
+    #detectionList {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 240px;
+      overflow-y: auto;
+    }
+
+    .detection-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 12px;
+      background: var(--cream);
+      border-radius: 6px;
+      font-size: 13px;
+    }
+
+    .detection-item .det-label {
+      font-weight: 500;
+    }
+
+    .detection-item .det-score {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--ink-muted);
+      background: var(--cream-dark);
+      padding: 2px 7px;
+      border-radius: 4px;
+    }
+
+    .detection-item.worm {
+      background: var(--leaf-light);
+    }
+
+    .detection-item.worm .det-label {
+      color: var(--leaf);
+      font-weight: 700;
+    }
+
+    /* ── Alert history ─────────────────────────────────────────── */
+    .alerts-section {}
+
+    .section-title {
+      font-family: var(--font-display);
+      font-size: 18px;
+      font-weight: 700;
+      margin-bottom: 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .section-badge {
+      background: var(--terracotta);
+      color: white;
+      font-size: 11px;
+      font-family: var(--font-mono);
+      padding: 2px 8px;
+      border-radius: 10px;
+      font-weight: 500;
+    }
+
+    #alertList {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .alert-item {
+      background: var(--white);
+      border-radius: 8px;
+      padding: 14px 18px;
+      box-shadow: var(--shadow);
+      display: flex;
+      align-items: flex-start;
+      gap: 14px;
+      border-left: 3px solid var(--terracotta);
+    }
+
+    .alert-icon {
+      font-size: 18px;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+
+    .alert-body {
+      flex: 1;
+    }
+
+    .alert-msg {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .alert-meta {
+      font-size: 12px;
+      color: var(--ink-muted);
+      font-family: var(--font-mono);
+      margin-top: 2px;
+    }
+
+    .alert-pills {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+    }
+
+    .alert-pill {
+      font-size: 11px;
+      font-family: var(--font-mono);
+      padding: 2px 8px;
+      border-radius: 4px;
+      background: var(--terra-light);
+      color: var(--terracotta);
+      font-weight: 600;
+    }
+
+    .empty-state {
+      text-align: center;
+      padding: 32px;
+      color: var(--ink-muted);
+      font-size: 14px;
+    }
+
+    /* ── Notification toast ─────────────────────────────────────── */
+    #toastContainer {
+      position: fixed;
+      top: 20px;
+      right: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      z-index: 9999;
+      pointer-events: none;
+    }
+
+    .toast {
+      background: var(--ink);
+      color: var(--cream);
+      border-radius: 8px;
+      padding: 14px 18px;
+      font-size: 14px;
+      max-width: 320px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, .3);
+      border-left: 4px solid var(--terracotta);
+      animation: slideIn .3s ease;
+      pointer-events: auto;
+    }
+
+    .toast.info {
+      border-left-color: var(--gold);
+    }
+
+    .toast-title {
+      font-weight: 700;
+      margin-bottom: 2px;
+    }
+
+    .toast-body {
+      font-size: 12px;
+      color: rgba(247, 243, 232, .7);
+      font-family: var(--font-mono);
+    }
+
+    @keyframes slideIn {
+      from {
+        transform: translateX(40px);
+        opacity: 0;
+      }
+
+      to {
+        transform: translateX(0);
+        opacity: 1;
+      }
+    }
+
+    /* ── Setup panel ────────────────────────────────────────────── */
+    .setup-card {
+      background: var(--gold-light);
+      border: 1px solid var(--gold);
+      border-radius: var(--radius);
+      padding: 18px 22px;
+      font-size: 13px;
+    }
+
+    .setup-card h3 {
+      font-family: var(--font-display);
+      font-size: 16px;
+      margin-bottom: 10px;
+    }
+
+    .setup-card code {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      background: rgba(0, 0, 0, .07);
+      padding: 2px 5px;
+      border-radius: 3px;
+    }
+
+    .setup-card p {
+      margin-bottom: 8px;
+    }
+
+    /* ── Responsive ─────────────────────────────────────────────── */
+    @media (max-width: 800px) {
+      .status-strip {
+        grid-template-columns: 1fr 1fr;
+      }
+
+      .main-grid {
+        grid-template-columns: 1fr;
+      }
+
+      header {
+        padding: 14px 18px;
+      }
+
+      .layout {
+        padding: 18px 14px 40px;
+      }
+    }
+
+    @media (max-width: 480px) {
+      .status-strip {
+        grid-template-columns: 1fr;
+      }
+
+      .gauge-value {
+        font-size: 30px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+
+      *,
+      *::before,
+      *::after {
+        animation: none !important;
+        transition: none !important;
+      }
+    }
+  </style>
+</head>
+
+<body>
+
+  <!-- ── Header ────────────────────────────────────────────────── -->
+  <header>
+    <div class="header-icon">🪲</div>
+    <div>
+      <div class="header-title">ರೇಷ್ಮೆ ಮೇಲ್ವಿಚಾರಣೆ</div>
+      <div class="header-subtitle">Sericulture Environment Monitor</div>
+    </div>
+    <div class="header-conn">
+      <div class="conn-dot" id="connDot"></div>
+      <span id="connLabel">Connecting…</span>
+    </div>
+  </header>
+
+  <!-- ── Toast container ──────────────────────────────────────── -->
+  <div id="toastContainer"></div>
+
+  <!-- ── Main layout ───────────────────────────────────────────── -->
+  <div class="layout">
+
+    <!-- Firebase config notice (shown until configured) -->
+    <div class="setup-card" id="setupCard">
+      <h3>⚙️ First-time setup</h3>
+      <p>Edit the <code>FIREBASE_CONFIG</code> block in this file's <code>&lt;script&gt;</code> section with your
+        Firebase project credentials, then reload. Also enter your ESP32-CAM stream URL in the camera panel below.</p>
+      <p>Firebase paths this dashboard reads: <code>/sensorData</code> · <code>/relayState</code> · <code>/alerts</code>
+      </p>
+    </div>
+
+    <!-- ── Sensor gauges ──────────────────────────────────────── -->
+    <div class="status-strip">
+      <div class="gauge-card" id="tempCard">
+        <div class="gauge-label">🌡 Temperature</div>
+        <div class="gauge-value"><span id="tempVal">--</span><span class="gauge-unit">°C</span></div>
+        <div class="gauge-status" id="tempStatus">Waiting for data…</div>
+      </div>
+      <div class="gauge-card" id="humCard">
+        <div class="gauge-label">💧 Humidity</div>
+        <div class="gauge-value"><span id="humVal">--</span><span class="gauge-unit">%</span></div>
+        <div class="gauge-status" id="humStatus">Waiting for data…</div>
+      </div>
+      <div class="gauge-card" id="airCard">
+        <div class="gauge-label">🌬 Air Quality</div>
+        <div class="gauge-value"><span id="airVal">--</span><span class="gauge-unit">ADC</span></div>
+        <div class="gauge-status" id="airStatus">Waiting for data…</div>
+      </div>
+    </div>
+
+    <!-- ── Relay state bar ────────────────────────────────────── -->
+    <div class="relay-bar">
+      <span class="relay-label">Actuators</span>
+      <div class="relay-item">
+        <div class="relay-pill" id="fanPill">
+          <span class="relay-icon">🌀</span> Fan <span id="fanState">OFF</span>
+        </div>
+      </div>
+      <div class="relay-item">
+        <div class="relay-pill" id="mistPill">
+          <span class="relay-icon">💦</span> Mist Sprayer <span id="mistState">OFF</span>
+        </div>
+      </div>
+      <div class="relay-ts" id="lastUpdate">Last update: --</div>
+    </div>
+
+    <!-- ── Camera + Detection grid ───────────────────────────── -->
+    <div class="main-grid">
+
+      <!-- Camera panel -->
+      <div class="camera-panel">
+        <div class="camera-header">
+          <div class="rec-dot" id="recDot" style="background:#555;animation:none"></div>
+          <span class="camera-title">ESP32-CAM Live Stream</span>
+        </div>
+        <div class="camera-body" id="cameraBody">
+          <img id="videoEl" alt="Camera stream" style="display:none" />
+          <canvas id="detectionCanvas"></canvas>
+          <div class="stream-placeholder" id="streamPlaceholder">
+            <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2">
+              <rect x="2" y="7" width="20" height="15" rx="2" />
+              <polyline points="17 2 12 7 7 2" />
+            </svg>
+            Enter your ESP32-CAM stream URL below
+          </div>
+          <div class="stream-overlay-badge" id="streamOverlayBadge">
+            <span>↗ Open Stream</span>
+          </div>
+        </div>
+        <div class="camera-footer">
+          <input type="text" id="streamUrlInput" placeholder="http://192.168.x.x:81/stream" value="" />
+          <button id="connectStreamBtn">Connect</button>
+        </div>
+      </div>
+
+      <!-- Detection panel -->
+      <div class="detection-panel">
+
+        <div class="detection-card">
+          <div class="detection-card-header">
+            🔍 Object Detection
+          </div>
+          <div class="detection-card-body">
+            <div class="model-status">
+              <div class="model-dot loading" id="modelDot"></div>
+              <span id="modelStatus">Loading COCO-SSD model…</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="detection-card">
+          <div class="detection-card-header">
+            📋 Detected Objects
+            <span style="margin-left:auto;font-family:var(--font-mono);font-weight:400" id="detFps"></span>
+          </div>
+          <div class="detection-card-body">
+            <ul id="detectionList">
+              <li style="color:var(--ink-muted);font-size:13px">
+                Start the stream, then detections appear here.
+              </li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="detection-card">
+          <div class="detection-card-header">
+            🌿 Worm Health Guide
+          </div>
+          <div class="detection-card-body" style="font-size:13px;line-height:1.7;color:var(--ink-muted)">
+            <p>COCO-SSD detects general objects. Train a custom model on Teachable Machine with silkworm images (healthy
+              vs diseased), export as TF.js, and replace <code>cocoSsd.load()</code> with your model path for accurate
+              worm detection.</p>
+            <p style="margin-top:8px">Demo shows all detected objects. <strong style="color:var(--leaf)">Worm-like
+                objects highlighted in green.</strong></p>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <!-- ── Alert history ─────────────────────────────────────── -->
+    <div class="alerts-section">
+      <div class="section-title">
+        Alert History
+        <span class="section-badge" id="alertCount">0</span>
+      </div>
+      <ul id="alertList">
+        <li class="empty-state">No threshold breaches recorded yet. All conditions normal. ✅</li>
+      </ul>
+    </div>
+
+  </div><!-- /layout -->
+
+  <script>
+    // ════════════════════════════════════════════════════════════
+    //  FIREBASE CONFIGURATION
+    //  Replace with your actual Firebase project values.
+    //  Get these from: Firebase Console → Project Settings → Your apps
+    // ════════════════════════════════════════════════════════════
+    const FIREBASE_CONFIG = {
+      apiKey: "AIzaSyBXCH65n21bJnBEPkF2rJC9WlVac6bjHCU",
+      authDomain: "sericulture-monitoring.firebaseapp.com",
+      databaseURL: "https://sericulture-monitoring-default-rtdb.asia-southeast1.firebasedatabase.app",
+      projectId: "sericulture-monitoring",
+      storageBucket: "sericulture-monitoring.firebasestorage.app",
+      messagingSenderId: "399964987101",
+      appId: "1:399964987101:web:c9cf226e92215d6d428534"
+    };
+
+    // ════════════════════════════════════════════════════════════
+    //  THRESHOLDS — must match values in UNO sketch
+    // ════════════════════════════════════════════════════════════
+    const THRESHOLDS = {
+      TEMP_MAX: 28.0,
+      HUM_MIN: 70.0,
+      HUM_MAX: 90.0,
+      AIR_THRESHOLD: 500
+    };
+
+    // ════════════════════════════════════════════════════════════
+    //  WORM-LIKE COCO-SSD CLASSES
+    //  COCO doesn't know silkworms. These are the closest classes
+    //  we'll highlight in green as a demo stand-in.
+    // ════════════════════════════════════════════════════════════
+    const WORM_LIKE_CLASSES = new Set([
+      'cat', 'bird', 'insect', 'worm', 'animal',
+      'teddy bear' // placeholder — Teachable Machine model replaces this
+    ]);
+
+    // ════════════════════════════════════════════════════════════
+    //  FIREBASE INIT
+    // ════════════════════════════════════════════════════════════
+    let db;
+    let firebaseReady = false;
+
+    try {
+      const app = firebase.initializeApp(FIREBASE_CONFIG);
+      db = firebase.database();
+      firebaseReady = true;
+      document.getElementById('setupCard').style.display = 'none';
+    } catch (e) {
+      console.warn('Firebase init failed — running in demo mode:', e.message);
+      startDemoMode();
+    }
+
+    // ════════════════════════════════════════════════════════════
+    //  DOM REFS
+    // ════════════════════════════════════════════════════════════
+    const $ = id => document.getElementById(id);
+    const connDot = $('connDot');
+    const connLabel = $('connLabel');
+    const tempCard = $('tempCard');
+    const humCard = $('humCard');
+    const airCard = $('airCard');
+    const tempVal = $('tempVal');
+    const humVal = $('humVal');
+    const airVal = $('airVal');
+    const tempStatus = $('tempStatus');
+    const humStatus = $('humStatus');
+    const airStatus = $('airStatus');
+    const fanPill = $('fanPill');
+    const mistPill = $('mistPill');
+    const fanState = $('fanState');
+    const mistState = $('mistState');
+    const lastUpdate = $('lastUpdate');
+    const alertList = $('alertList');
+    const alertCount = $('alertCount');
+    const videoEl = $('videoEl');
+    const detCanvas = $('detectionCanvas');
+    const placeholder = $('streamPlaceholder');
+    const recDot = $('recDot');
+    const modelDot = $('modelDot');
+    const modelStatus = $('modelStatus');
+    const detList = $('detectionList');
+    const detFps = $('detFps');
+
+    // ════════════════════════════════════════════════════════════
+    //  TOAST NOTIFICATIONS
+    // ════════════════════════════════════════════════════════════
+    function showToast(title, body, type = 'alert', duration = 6000) {
+      // Request browser notification permission
+      if ('Notification' in window && Notification.permission === 'default') {
+        Notification.requestPermission();
+      }
+      if ('Notification' in window && Notification.permission === 'granted') {
+        try { new Notification(title, { body, icon: '🪲' }); } catch (e) { }
+      }
+
+      const container = $('toastContainer');
+      const toast = document.createElement('div');
+      toast.className = `toast ${type === 'info' ? 'info' : ''}`;
+      toast.innerHTML = `<div class="toast-title">${title}</div><div class="toast-body">${body}</div>`;
+      container.appendChild(toast);
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transition = 'opacity .3s';
+        setTimeout(() => toast.remove(), 300);
+      }, duration);
+    }
+
+    // ════════════════════════════════════════════════════════════
+    //  GAUGE CARD UPDATER
+    // ════════════════════════════════════════════════════════════
+    function setGauge(card, valEl, statusEl, value, unit, {
+      low = null, high = null, label = '', alertLabel = ''
+    } = {}) {
+      valEl.textContent = typeof value === 'number' ? value.toFixed(1) : '--';
+      let state = 'normal';
+      let statusText = `Within range`;
+
+      if (high !== null && value > high) {
+        state = 'alert';
+        statusText = alertLabel || `Too high — ${label} exceeded ${high}${unit}`;
+      } else if (low !== null && value < low) {
+        state = 'alert';
+        statusText = alertLabel || `Too low — below ${low}${unit}`;
+      } else if (typeof value === 'number') {
+        state = 'optimal';
+        statusText = 'Optimal ✓';
+      }
+
+      card.className = `gauge-card ${state === 'alert' ? 'alert' : state === 'optimal' ? 'optimal' : ''}`;
+      statusEl.textContent = statusText;
+    }
+
+    // ════════════════════════════════════════════════════════════
+    //  RELAY STATE UPDATER
+    // ════════════════════════════════════════════════════════════
+    function setRelay(pillEl, stateEl, isOn) {
+      stateEl.textContent = isOn ? 'ON' : 'OFF';
+      pillEl.classList.toggle('on', isOn);
+    }
+
+    // ════════════════════════════════════════════════════════════
+    //  FIREBASE LISTENERS
+    // ════════════════════════════════════════════════════════════
+    let prevAlertState = false;
+
+    function startFirebaseListeners() {
+      // Connection state
+      db.ref('.info/connected').on('value', snap => {
+        const connected = snap.val() === true;
+        connDot.className = `conn-dot ${connected ? 'connected' : 'disconnected'}`;
+        connLabel.textContent = connected ? 'Live' : 'Reconnecting…';
+      });
+
+      // Sensor data
+      db.ref('/sensorData').on('value', snap => {
+        const d = snap.val();
+        if (!d) return;
+
+        const temp = d.temperature;
+        const hum = d.humidity;
+        const air = d.airQuality;
+
+        setGauge(tempCard, tempVal, tempStatus, temp, '°C', {
+          high: THRESHOLDS.TEMP_MAX,
+          label: 'temperature',
+          alertLabel: `⚠️ Too hot — ${temp?.toFixed(1)}°C exceeds ${THRESHOLDS.TEMP_MAX}°C`
+        });
+
+        setGauge(humCard, humVal, humStatus, hum, '%', {
+          low: THRESHOLDS.HUM_MIN,
+          high: THRESHOLDS.HUM_MAX,
+          label: 'humidity',
+          alertLabel: hum < THRESHOLDS.HUM_MIN
+            ? `⚠️ Too dry — ${hum?.toFixed(1)}% below ${THRESHOLDS.HUM_MIN}%`
+            : `⚠️ Too humid — ${hum?.toFixed(1)}% above ${THRESHOLDS.HUM_MAX}%`
+        });
+
+        const airState = air > THRESHOLDS.AIR_THRESHOLD ? 'alert' : 'optimal';
+        airCard.className = `gauge-card ${airState}`;
+        airVal.textContent = air ?? '--';
+        airStatus.textContent = air > THRESHOLDS.AIR_THRESHOLD
+          ? `⚠️ Poor air quality — ADC ${air} > ${THRESHOLDS.AIR_THRESHOLD}`
+          : 'Optimal ✓';
+
+        // Alert toast if any threshold breached
+        const nowAlert = (temp > THRESHOLDS.TEMP_MAX) ||
+          (hum < THRESHOLDS.HUM_MIN) ||
+          (hum > THRESHOLDS.HUM_MAX) ||
+          (air > THRESHOLDS.AIR_THRESHOLD);
+        if (nowAlert && !prevAlertState) {
+          showToast(
+            '⚠️ ಎಚ್ಚರಿಕೆ — Threshold Breach',
+            `T:${temp?.toFixed(1)}°C  H:${hum?.toFixed(1)}%  Air:${air}`
+          );
+        }
+        prevAlertState = nowAlert;
+
+        const ts = d.timestamp
+          ? new Date(d.timestamp).toLocaleTimeString()
+          : new Date().toLocaleTimeString();
+        lastUpdate.textContent = `Last update: ${ts}`;
+      });
+
+      // Relay state
+      db.ref('/relayState').on('value', snap => {
+        const d = snap.val();
+        if (!d) return;
+        setRelay(fanPill, fanState, d.fan);
+        setRelay(mistPill, mistState, d.mist);
+      });
+
+      // Alert history
+      db.ref('/alerts').orderByKey().limitToLast(20).on('value', snap => {
+        const val = snap.val();
+        if (!val) return;
+
+        const items = Object.entries(val).reverse(); // newest first
+        alertCount.textContent = items.length;
+
+        alertList.innerHTML = '';
+        items.forEach(([key, d]) => {
+          const li = document.createElement('li');
+          li.className = 'alert-item';
+          const t = new Date(parseInt(key)).toLocaleString();
+          li.innerHTML = `
+        <div class="alert-icon">⚠️</div>
+        <div class="alert-body">
+          <div class="alert-msg">Threshold breach detected</div>
+          <div class="alert-meta">${t}</div>
+          <div class="alert-pills">
+            <span class="alert-pill">🌡 ${d.temp?.toFixed(1)}°C</span>
+            <span class="alert-pill">💧 ${d.hum?.toFixed(1)}%</span>
+            <span class="alert-pill">🌬 ADC ${d.air}</span>
+            ${d.fanOn ? '<span class="alert-pill">Fan ON</span>' : ''}
+            ${d.mistOn ? '<span class="alert-pill">Mist ON</span>' : ''}
+          </div>
+        </div>`;
+          alertList.appendChild(li);
+        });
+      });
+    }
+
+    if (firebaseReady) startFirebaseListeners();
+
+    // ════════════════════════════════════════════════════════════
+    //  DEMO MODE (when Firebase not configured)
+    // ════════════════════════════════════════════════════════════
+    function startDemoMode() {
+      connDot.className = 'conn-dot';
+      connLabel.textContent = 'Demo mode';
+
+      let tick = 0;
+      setInterval(() => {
+        tick++;
+        const temp = 25 + Math.sin(tick * 0.1) * 5;
+        const hum = 80 + Math.cos(tick * 0.08) * 15;
+        const air = 380 + Math.random() * 200;
+        const fanOn = temp > THRESHOLDS.TEMP_MAX || hum > THRESHOLDS.HUM_MAX;
+        const mistOn = hum < THRESHOLDS.HUM_MIN && !fanOn;
+
+        setGauge(tempCard, tempVal, tempStatus, temp, '°C', {
+          high: THRESHOLDS.TEMP_MAX
+        });
+        setGauge(humCard, humVal, humStatus, hum, '%', {
+          low: THRESHOLDS.HUM_MIN, high: THRESHOLDS.HUM_MAX
+        });
+
+        const airState = air > THRESHOLDS.AIR_THRESHOLD ? 'alert' : 'optimal';
+        airCard.className = `gauge-card ${airState}`;
+        airVal.textContent = Math.round(air);
+        airStatus.textContent = air > THRESHOLDS.AIR_THRESHOLD ? '⚠️ Poor air quality' : 'Optimal ✓';
+
+        setRelay(fanPill, fanState, fanOn);
+        setRelay(mistPill, mistState, mistOn);
+        lastUpdate.textContent = `Last update: ${new Date().toLocaleTimeString()} (demo)`;
+      }, 3000);
+    }
+
+    // ════════════════════════════════════════════════════════════
+    //  CAMERA STREAM
+    // ════════════════════════════════════════════════════════════
+    $('connectStreamBtn').addEventListener('click', () => {
+      const url = $('streamUrlInput').value.trim();
+      if (!url) return;
+      connectStream(url);
+    });
+
+    function connectStream(url) {
+      videoEl.src = url;
+      videoEl.style.display = 'block';
+      placeholder.style.display = 'none';
+      recDot.style.cssText = '';  // restore animation + red color
+
+      videoEl.onerror = () => {
+        placeholder.style.display = 'flex';
+        placeholder.innerHTML = `
+      <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2">
+        <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/>
+        <line x1="12" y1="16" x2="12.01" y2="16"/>
+      </svg>
+      Stream unreachable. Check the URL and ensure ESP32-CAM is on the same network.`;
+        videoEl.style.display = 'none';
+        recDot.style.background = '#555';
+        recDot.style.animation = 'none';
+      };
+
+      // Start detection loop once image loads
+      videoEl.onload = () => {
+        if (cocoModel) runDetection();
+      };
+    }
+
+    // Click handler to open live stream URL in a new tab/window
+    $('cameraBody').addEventListener('click', (e) => {
+      const url = $('streamUrlInput').value.trim();
+      if (url) {
+        window.open(url, '_blank');
+      } else {
+        showToast('No Stream URL', 'Please enter an ESP32-CAM stream URL first.', 'info');
+      }
+    });
+
+    // ════════════════════════════════════════════════════════════
+    //  TENSORFLOW.JS / COCO-SSD DETECTION
+    // ════════════════════════════════════════════════════════════
+    let cocoModel = null;
+    let detectionRunning = false;
+    let lastDetTime = Date.now();
+    const ctx = detCanvas.getContext('2d');
+
+    // Load model
+    cocoSsd.load().then(model => {
+      cocoModel = model;
+      modelDot.className = 'model-dot ready';
+      modelStatus.textContent = 'COCO-SSD ready';
+      showToast('Model loaded', 'Object detection active. Connect stream to start.', 'info');
+      if (videoEl.src && !videoEl.hidden) runDetection();
+    }).catch(err => {
+      modelDot.className = 'model-dot error';
+      modelStatus.textContent = 'Model load failed';
+      console.error('COCO-SSD load error:', err);
+    });
+
+    function runDetection() {
+      if (detectionRunning) return;
+      detectionRunning = true;
+      detectFrame();
+    }
+
+    async function detectFrame() {
+      if (!cocoModel || videoEl.style.display === 'none') {
+        detectionRunning = false;
+        return;
+      }
+
+      try {
+        // Sync canvas size with displayed video
+        const vw = videoEl.clientWidth;
+        const vh = videoEl.clientHeight;
+        if (detCanvas.width !== vw) detCanvas.width = vw;
+        if (detCanvas.height !== vh) detCanvas.height = vh;
+
+        const predictions = await cocoModel.detect(videoEl);
+
+        // Draw predictions
+        ctx.clearRect(0, 0, detCanvas.width, detCanvas.height);
+        predictions.forEach(p => {
+          const isWorm = WORM_LIKE_CLASSES.has(p.class);
+          const [x, y, w, h] = p.bbox;
+
+          // Scale from natural video to displayed size
+          const scaleX = detCanvas.width / (videoEl.naturalWidth || detCanvas.width);
+          const scaleY = detCanvas.height / (videoEl.naturalHeight || detCanvas.height);
+          const sx = x * scaleX, sy = y * scaleY;
+          const sw = w * scaleX, sh = h * scaleY;
+
+          ctx.strokeStyle = isWorm ? '#4A6B4D' : '#D4A857';
+          ctx.lineWidth = isWorm ? 3 : 2;
+          ctx.strokeRect(sx, sy, sw, sh);
+
+          ctx.fillStyle = isWorm
+            ? 'rgba(74,107,77,.8)' : 'rgba(212,168,87,.8)';
+          ctx.fillRect(sx, sy - 20, ctx.measureText(p.class).width + 60, 20);
+
+          ctx.fillStyle = 'white';
+          ctx.font = '12px JetBrains Mono, monospace';
+          ctx.fillText(`${p.class} ${(p.score * 100).toFixed(0)}%`, sx + 4, sy - 5);
+        });
+
+        // FPS counter
+        const now = Date.now();
+        const fps = Math.round(1000 / (now - lastDetTime));
+        lastDetTime = now;
+        detFps.textContent = `${fps} fps`;
+
+        // Update list
+        detList.innerHTML = '';
+        if (predictions.length === 0) {
+          detList.innerHTML = '<li style="color:var(--ink-muted);font-size:13px">No objects detected</li>';
+        } else {
+          predictions.slice(0, 8).forEach(p => {
+            const isWorm = WORM_LIKE_CLASSES.has(p.class);
+            const li = document.createElement('li');
+            li.className = `detection-item ${isWorm ? 'worm' : ''}`;
+            li.innerHTML = `
+          <span class="det-label">${isWorm ? '🐛 ' : ''}${p.class}</span>
+          <span class="det-score">${(p.score * 100).toFixed(1)}%</span>`;
+            detList.appendChild(li);
+          });
+        }
+      } catch (e) {
+        // Silently skip frames that fail (MJPEG can have partial frames)
+      }
+
+      // Run at ~5fps to avoid blocking WiFi stream decode
+      setTimeout(detectFrame, 200);
+    }
+  </script>
+</body>
+
+</html>
